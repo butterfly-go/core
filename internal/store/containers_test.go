@@ -89,8 +89,9 @@ func findCheck(t *testing.T, name string) health.Check {
 }
 
 func checkNames() []string {
-	var names []string
-	for _, c := range HealthChecks() {
+	checks := HealthChecks()
+	names := make([]string, 0, len(checks))
+	for _, c := range checks {
 		names = append(names, c.Name)
 	}
 	return names
@@ -227,13 +228,34 @@ func redisTLSContainer(t *testing.T, b tlstest.Bundle, mutual bool) testcontaine
 	})
 }
 
+// redisTLSAddr returns the address of the container as seen from the test.
+// The Docker host is not always 127.0.0.1 (for example when the tests run in a
+// job container), so the certificate is verified against tlsTestServerName
+// instead of the dialed address.
+func redisTLSAddr(t *testing.T, c testcontainers.Container) string {
+	t.Helper()
+	host, port := hostPort(t, c, "6379/tcp")
+	return fmt.Sprintf("%s:%d", host, port)
+}
+
+// tlsTestServerName is a name covered by the certificates from tlstest.
+const tlsTestServerName = "localhost"
+
+func tlsServerName(caFile string) mod.TLSConfig {
+	return mod.TLSConfig{Enabled: true, CAFile: caFile, ServerName: tlsTestServerName}
+}
+
+func tlsServerNameWithClientCert(b tlstest.Bundle) mod.TLSConfig {
+	cfg := tlsServerName(b.CAFile)
+	cfg.CertFile, cfg.KeyFile = b.ClientCertFile, b.ClientKeyFile
+	return cfg
+}
+
 func TestRedisTLS(t *testing.T) {
 	requireDocker(t)
 	b := tlstest.New(t)
 	c := redisTLSContainer(t, b, false)
-	host, port := hostPort(t, c, "6379/tcp")
-	addr := fmt.Sprintf("127.0.0.1:%d", port) // the certificate covers 127.0.0.1 and localhost
-	_ = host
+	addr := redisTLSAddr(t, c)
 
 	// Plaintext against a TLS-only port must not work.
 	withCoreStore(t, mod.StoreConfig{Redis: map[string]mod.RedisConfig{
@@ -245,7 +267,7 @@ func TestRedisTLS(t *testing.T) {
 
 	// Trusting the CA works.
 	withCoreStore(t, mod.StoreConfig{Redis: map[string]mod.RedisConfig{
-		"secure": {Addr: addr, TLS: mod.TLSConfig{Enabled: true, CAFile: b.CAFile}},
+		"secure": {Addr: addr, TLS: tlsServerName(b.CAFile)},
 	}})
 	if err := InitRedis(); err != nil {
 		t.Fatalf("InitRedis over TLS: %v", err)
@@ -265,18 +287,17 @@ func TestRedisMutualTLS(t *testing.T) {
 	requireDocker(t)
 	b := tlstest.New(t)
 	c := redisTLSContainer(t, b, true)
-	_, port := hostPort(t, c, "6379/tcp")
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addr := redisTLSAddr(t, c)
 
 	withCoreStore(t, mod.StoreConfig{Redis: map[string]mod.RedisConfig{
-		"nocert": {Addr: addr, DialTimeout: time.Second, TLS: mod.TLSConfig{Enabled: true, CAFile: b.CAFile}},
+		"nocert": {Addr: addr, DialTimeout: time.Second, TLS: tlsServerName(b.CAFile)},
 	}})
 	if err := InitRedis(); err == nil {
 		t.Fatal("a client without a certificate should be rejected")
 	}
 
 	withCoreStore(t, mod.StoreConfig{Redis: map[string]mod.RedisConfig{
-		"mtls": {Addr: addr, TLS: mod.TLSConfig{Enabled: true, CAFile: b.CAFile, CertFile: b.ClientCertFile, KeyFile: b.ClientKeyFile}},
+		"mtls": {Addr: addr, TLS: tlsServerNameWithClientCert(b)},
 	}})
 	if err := InitRedis(); err != nil {
 		t.Fatalf("InitRedis with a client certificate: %v", err)

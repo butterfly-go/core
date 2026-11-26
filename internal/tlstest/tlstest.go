@@ -17,6 +17,15 @@ import (
 	"time"
 )
 
+const (
+	validity = 24 * time.Hour
+	fileMode = 0o600
+
+	serialCA     = 1
+	serialServer = 2
+	serialClient = 3
+)
+
 // Bundle is a CA with a server certificate (valid for localhost and 127.0.0.1)
 // and a client certificate, all written to a temp directory.
 type Bundle struct {
@@ -37,10 +46,10 @@ func New(t testing.TB) Bundle {
 
 	caKey := newKey(t)
 	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
+		SerialNumber:          big.NewInt(serialCA),
 		Subject:               pkix.Name{CommonName: "butterfly test CA"},
 		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
+		NotAfter:              time.Now().Add(validity),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
@@ -59,22 +68,22 @@ func New(t testing.TB) Bundle {
 	b.CAFile = write(t, dir, "ca.pem", "CERTIFICATE", caDER)
 
 	serverTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
+		SerialNumber: big.NewInt(serialServer),
 		Subject:      pkix.Name{CommonName: "localhost"},
 		DNSNames:     []string{"localhost"},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotAfter:     time.Now().Add(validity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	b.ServerCertFile, b.ServerKeyFile, b.ServerCert = leaf(t, dir, "server", serverTmpl, caTmpl, caKey)
 
 	clientTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(3),
+		SerialNumber: big.NewInt(serialClient),
 		Subject:      pkix.Name{CommonName: "butterfly test client"},
 		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
+		NotAfter:     time.Now().Add(validity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
@@ -115,7 +124,7 @@ func write(t testing.TB, dir, name, typ string, der []byte) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	data := pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der})
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, fileMode); err != nil {
 		t.Fatal(err)
 	}
 	return path

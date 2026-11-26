@@ -25,6 +25,8 @@ const (
 	// Failed queries are retried with exponential backoff between these.
 	watchMinBackoff = time.Second
 	watchMaxBackoff = 30 * time.Second
+	// backoffFactor is the multiplier applied to the backoff after each failure.
+	backoffFactor = 2
 )
 
 type ConsulConfig struct {
@@ -157,7 +159,7 @@ func (c *ConsulConfig) Watch(ctx context.Context, key string, initial []byte, on
 			if !sleep(ctx, backoff) {
 				return nil
 			}
-			backoff = min(backoff*2, maxBackoff)
+			backoff = min(backoff*backoffFactor, maxBackoff)
 			continue
 		}
 		backoff = minBackoff

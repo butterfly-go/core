@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,15 +19,15 @@ import (
 // addresses are resolved, and it does not touch the network or the file
 // system.
 func (c *CoreConfig) Validate() error {
-	var errs []error
-	errs = append(errs, prefixed("log", c.Log.Validate())...)
-	errs = append(errs, prefixed("otel", c.Otel.Validate())...)
-	errs = append(errs, c.Store.validate()...)
-	return errors.Join(errs...)
+	return errors.Join(slices.Concat(
+		prefixed("log", c.Log.Validate()),
+		prefixed("otel", c.Otel.Validate()),
+		c.Store.validate(),
+	)...)
 }
 
 func (c StoreConfig) validate() []error {
-	var errs []error
+	errs := make([]error, 0, len(c.Redis)+len(c.Mongo)+len(c.DB))
 	for _, name := range sortedNames(c.Redis) {
 		errs = append(errs, prefixed("store.redis."+name, c.Redis[name].Validate())...)
 	}
@@ -248,8 +249,9 @@ func nonNegative(m map[string]int64) []error {
 }
 
 func prefixed(prefix string, err error) []error {
-	var out []error
-	for _, e := range flatten(err) {
+	leaves := flatten(err)
+	out := make([]error, 0, len(leaves))
+	for _, e := range leaves {
 		out = append(out, fmt.Errorf("%s: %w", prefix, e))
 	}
 	return out

@@ -19,6 +19,11 @@ import (
 	"butterfly.orx.me/core/mod"
 )
 
+const (
+	driverPostgres   = "postgres"
+	driverPostgresql = "postgresql"
+)
+
 var (
 	sqldbClients = make(map[string]*sql.DB)
 )
@@ -66,7 +71,8 @@ func setupSQLDB(k string, v mod.DBConfig) error {
 	// Ping is best-effort: sql.Open never connects eagerly, so an unreachable
 	// database must not prevent the service from starting.
 	if err := db.PingContext(ctx); err != nil {
-		logger.Warn("ping sql db failed", "name", k, "driver", driver, "host", v.Host, "port", v.Port, "database", v.DBName, "error", redact.Error(err, secrets...).Error())
+		logger.Warn("ping sql db failed", "name", k, "driver", driver, "host", v.Host, "port", v.Port, "database", v.DBName,
+			"error", redact.Error(err, secrets...).Error())
 	}
 
 	logger.Info("initialize sql db", "name", k, "driver", driver, "host", v.Host, "port", v.Port, "database", v.DBName)
@@ -88,7 +94,7 @@ func dbSystemName(driver string) attribute.KeyValue {
 
 func buildDriverDSN(v mod.DBConfig) (driver, dsn string) {
 	switch v.Driver {
-	case "postgres", "postgresql":
+	case driverPostgres, driverPostgresql:
 		return "pgx", pgConfigToDSN(v)
 	default:
 		return "mysql", mysqlConfigToDSN(v)
@@ -108,7 +114,7 @@ func pgConfigToDSN(v mod.DBConfig) string {
 	// url.URL escapes the user and password, so a password containing '@',
 	// '/' or '#' does not corrupt the DSN.
 	u := url.URL{
-		Scheme:   "postgres",
+		Scheme:   driverPostgres,
 		User:     url.UserPassword(v.User, v.Password),
 		Host:     net.JoinHostPort(v.Host, strconv.Itoa(v.Port)),
 		Path:     "/" + v.DBName,

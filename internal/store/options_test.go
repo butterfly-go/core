@@ -21,7 +21,7 @@ func TestNewRedisClientModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		rc, ok := c.(*redis.Client)
 		if !ok {
 			t.Fatalf("got %T, want *redis.Client", c)
@@ -40,7 +40,7 @@ func TestNewRedisClientModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		// A sentinel-backed client is still a *redis.Client.
 		rc, ok := c.(*redis.Client)
 		if !ok {
@@ -56,7 +56,7 @@ func TestNewRedisClientModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		cc, ok := c.(*redis.ClusterClient)
 		if !ok {
 			t.Fatalf("got %T, want *redis.ClusterClient", c)
