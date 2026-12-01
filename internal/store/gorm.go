@@ -13,7 +13,7 @@ import (
 func InitGORM() error {
 	for name, dbCfg := range config.CoreConfig().Store.DB {
 		d := strings.ToLower(strings.TrimSpace(dbCfg.Driver))
-		if d == "postgres" || d == "postgresql" {
+		if d == driverPostgres || d == driverPostgresql {
 			continue
 		}
 		sqlDB := GetSQLDB(name)
