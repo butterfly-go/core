@@ -88,6 +88,10 @@ func RegisterFromSQL(name string, sqlDB *sql.DB) error {
 	if sqlDB == nil {
 		return fmt.Errorf("gorm: nil sql DB for %q", name)
 	}
+	// Pool metrics are not registered here: the core SQL store already
+	// reports this *sql.DB under its configured pool_name, and a second
+	// registration would duplicate the series.
+	//
 	// Do not touch the network here: the pool is shared with the core SQL
 	// store, whose connectivity check is best-effort, so an unreachable
 	// database must not prevent the service from starting.

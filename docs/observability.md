@@ -58,6 +58,158 @@ Access metrics:
 curl http://localhost:2223/metrics
 ```
 
+### Built-in metrics
+
+The framework already exports these without any code on your side (OpenTelemetry names, as rendered by the Prometheus exporter). No hand-written instrumentation is needed for request rate, errors or latency.
+
+| Metric | Type | Notable labels |
+|---|---|---|
+| `http_server_request_duration_seconds` | histogram | `http_request_method`, `http_route`, `http_response_status_code` |
+| `rpc_server_call_duration_seconds` | histogram | `rpc_method` (`pkg.Service/Method`), `rpc_response_status_code` (`OK`, `INTERNAL`, ...), `error_type` |
+| `db_sql_connection_open` | gauge | `pool_name`, `status` (`inuse`, `idle`) |
+| `db_sql_connection_max_open` | gauge | `pool_name` (`0` means unlimited) |
+| `db_sql_connection_wait_total` | counter | `pool_name` |
+| `db_sql_connection_wait_duration_milliseconds_total` | counter | `pool_name` |
+| `db_sql_connection_closed_max_idle_total`, `..._closed_max_idle_time_total`, `..._closed_max_lifetime_total` | counter | `pool_name` |
+| `target_info` | gauge | `service_name`, `telemetry_sdk_*` |
+
+Streaming RPCs, outbound calls and queues are not instrumented by these metrics.
+
+**Service name.** `target_info{service_name}` is `app.Config.Service`. It does not depend on tracing, so it is correct with `BUTTERFLY_TRACING_DISABLE=true` too, and it takes priority over `OTEL_SERVICE_NAME`.
+
+**SQL pools.** `pool_name` is the key under `store.db` in the core config (`primary` in `store.db.primary`). It is the only label the framework adds: DSNs, credentials, hosts and query text never become labels. A GORM handle from `gorm.GetDB(name)` shares its pool with the SQL store and does not report the pool a second time. A pool opened with `gorm.NewDB(dsn)` has no configured name and reports without `pool_name`.
+
+### PromQL, Grafana and alert examples
+
+OpenTelemetry metrics do not carry the service as a label. Prometheus attaches `job` and `instance` at scrape time, and `target_info` carries the same two labels plus `service_name`, so join on them to filter or group by service:
+
+```promql
+# <metric> * on (job, instance) group_left (service_name) target_info{service_name="my-service"}
+```
+
+If every service has its own scrape `job`, filtering on `job` is enough and the join is optional. The examples below use `$service` as a Grafana variable (query `label_values(target_info, service_name)`).
+
+HTTP:
+
+```promql
+# QPS per route
+sum by (http_route) (
+  rate(http_server_request_duration_seconds_count[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+
+# Error ratio (5xx)
+sum(
+  rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+/
+sum(
+  rate(http_server_request_duration_seconds_count[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+
+# p99 latency per route
+histogram_quantile(0.99, sum by (le, http_route) (
+  rate(http_server_request_duration_seconds_bucket[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+))
+```
+
+gRPC (treat only server-side failures as errors; `NOT_FOUND`, `INVALID_ARGUMENT` and similar are caller mistakes):
+
+```promql
+# QPS per method
+sum by (rpc_method) (
+  rate(rpc_server_call_duration_seconds_count[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+
+# Error ratio
+sum(
+  rate(rpc_server_call_duration_seconds_count{rpc_response_status_code=~"INTERNAL|UNKNOWN|UNAVAILABLE|DATA_LOSS|DEADLINE_EXCEEDED"}[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+/
+sum(
+  rate(rpc_server_call_duration_seconds_count[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+)
+
+# p99 latency per method
+histogram_quantile(0.99, sum by (le, rpc_method) (
+  rate(rpc_server_call_duration_seconds_bucket[5m])
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"}
+))
+```
+
+SQL connection pools, one series per `pool_name`:
+
+```promql
+# Pool utilisation (only pools with a limit)
+sum by (pool_name) (db_sql_connection_open{status="inuse"}
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"})
+/
+sum by (pool_name) (db_sql_connection_max_open > 0
+  * on (job, instance) group_left (service_name) target_info{service_name="$service"})
+
+# Connection waits per second, and the average wait in milliseconds
+sum by (pool_name) (rate(db_sql_connection_wait_total[5m]))
+sum by (pool_name) (rate(db_sql_connection_wait_duration_milliseconds_total[5m]))
+  / sum by (pool_name) (rate(db_sql_connection_wait_total[5m]))
+```
+
+Alert rules:
+
+```yaml
+groups:
+  - name: core-service
+    rules:
+      - alert: HTTPHighErrorRatio
+        expr: |
+          sum by (job, instance) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+          / sum by (job, instance) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }}/{{ $labels.instance }}: more than 5% of HTTP requests fail"
+
+      - alert: HTTPHighLatencyP99
+        expr: |
+          histogram_quantile(0.99, sum by (le, job, instance) (rate(http_server_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.job }}/{{ $labels.instance }}: HTTP p99 latency above 1s"
+
+      - alert: GRPCHighErrorRatio
+        expr: |
+          sum by (job, instance) (rate(rpc_server_call_duration_seconds_count{rpc_response_status_code=~"INTERNAL|UNKNOWN|UNAVAILABLE|DATA_LOSS|DEADLINE_EXCEEDED"}[5m]))
+          / sum by (job, instance) (rate(rpc_server_call_duration_seconds_count[5m])) > 0.05
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }}/{{ $labels.instance }}: more than 5% of gRPC calls fail"
+
+      - alert: SQLPoolSaturated
+        expr: |
+          db_sql_connection_open{status="inuse"} / (db_sql_connection_max_open > 0) > 0.9
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.job }}/{{ $labels.instance }}: SQL pool {{ $labels.pool_name }} is over 90% in use"
+
+      - alert: SQLPoolWaiting
+        expr: |
+          sum by (job, instance, pool_name) (rate(db_sql_connection_wait_total[5m])) > 1
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.job }}/{{ $labels.instance }}: callers wait for a connection from SQL pool {{ $labels.pool_name }}"
+```
+
+The alert rules group by `job` and `instance`. To route or name them by service, add `* on (job, instance) group_left (service_name) target_info` before the comparison and group by `service_name`.
+
 ## Health Checks
 
 The admin server (default `:2223`, see `server.admin.addr`) serves two probe endpoints next to `/metrics`:

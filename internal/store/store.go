@@ -82,6 +82,11 @@ func Close(ctx context.Context) error {
 	clear(redisClients)
 
 	for _, name := range sortedKeys(sqldbClients) {
+		if reg := sqldbMetrics[name]; reg != nil {
+			if err := reg.Unregister(); err != nil {
+				logger.Error("unregister sql db metrics failed", "name", name, "error", err.Error())
+			}
+		}
 		if err := sqldbClients[name].Close(); err != nil {
 			logger.Error("close sql db failed", "name", name, "error", err.Error())
 			errs = append(errs, fmt.Errorf("close sql db %q: %w", name, err))
@@ -90,6 +95,7 @@ func Close(ctx context.Context) error {
 		}
 	}
 	clear(sqldbClients)
+	clear(sqldbMetrics)
 
 	for _, name := range sortedKeys(mongoClients) {
 		if err := mongoClients[name].Disconnect(ctx); err != nil {
