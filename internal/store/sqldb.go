@@ -11,6 +11,7 @@ import (
 	"github.com/XSAM/otelsql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 
 	"butterfly.orx.me/core/internal/config"
@@ -24,8 +25,16 @@ const (
 	driverPostgresql = "postgresql"
 )
 
+// PoolNameKey is the metric attribute that carries the configured store name
+// (the key under store.db in the core config) on SQL connection pool metrics.
+// It is the only identifier added: DSNs, credentials, hosts and query text
+// never become metric labels.
+const PoolNameKey = attribute.Key("pool_name")
+
 var (
 	sqldbClients = make(map[string]*sql.DB)
+	// sqldbMetrics are the pool metric callbacks, unregistered on Close.
+	sqldbMetrics = make(map[string]metric.Registration)
 )
 
 func InitSQLDB() error {
@@ -60,7 +69,10 @@ func setupSQLDB(k string, v mod.DBConfig) error {
 		return fmt.Errorf("open sql db %q: %w", k, err)
 	}
 
-	if _, err := otelsql.RegisterDBStatsMetrics(db); err != nil {
+	// One registration per pool. GORM handles reuse this *sql.DB (see
+	// InitGORM) and deliberately do not register pool metrics again.
+	reg, err := otelsql.RegisterDBStatsMetrics(db, otelsql.WithAttributes(PoolNameKey.String(k)))
+	if err != nil {
 		logger.Error("register sql db stats metrics failed", "name", k, "driver", driver, "database", v.DBName, "error", err.Error())
 		_ = db.Close()
 		return fmt.Errorf("register sql db stats metrics %q: %w", k, err)
@@ -77,6 +89,7 @@ func setupSQLDB(k string, v mod.DBConfig) error {
 
 	logger.Info("initialize sql db", "name", k, "driver", driver, "host", v.Host, "port", v.Port, "database", v.DBName)
 	sqldbClients[k] = db
+	sqldbMetrics[k] = reg
 	return nil
 }
 
