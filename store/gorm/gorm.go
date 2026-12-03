@@ -17,6 +17,7 @@ import (
 	"gorm.io/plugin/opentelemetry/tracing"
 
 	"butterfly.orx.me/core/internal/log"
+	"butterfly.orx.me/core/internal/observe/spanredact"
 )
 
 // Type aliases re-exported from gorm so callers do not need to import
@@ -100,7 +101,7 @@ func RegisterFromSQL(name string, sqlDB *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("gorm: open %q: %w", name, err)
 	}
-	if err := db.Use(tracing.NewPlugin()); err != nil {
+	if err := db.Use(tracingPlugin()); err != nil {
 		return fmt.Errorf("gorm: otel plugin %q: %w", name, err)
 	}
 	gormDBsMu.Lock()
@@ -112,14 +113,34 @@ func RegisterFromSQL(name string, sqlDB *sql.DB) error {
 // NewDB opens a MySQL connection with tracing and DB stats metrics enabled.
 // MySQL only for now.
 func NewDB(dsn string) (*DB, error) {
+	return openDB(mysql.Open(dsn), dsn)
+}
+
+// tracingPlugin is the GORM tracing plugin with business values kept out of
+// its spans. By default the plugin exports the statement with every bound
+// value expanded into it (db.query.text) and copies the driver error message
+// into the exception event and status description. Here the statement is
+// never exported, bound values are not even interpolated, and errors are
+// reduced to a type or code. The operation (db.operation.name), table
+// (db.collection.name), span name, row count and error status remain.
+func tracingPlugin() gorm.Plugin {
+	return tracing.NewPlugin(
+		tracing.WithTracerProvider(spanredact.Provider(nil)),
+		tracing.WithoutQueryVariables(),
+	)
+}
+
+// openDB opens dialector with tracing and DB stats metrics. dsn is only
+// parsed for the database name and never logged.
+func openDB(dialector gorm.Dialector, dsn string) (*DB, error) {
 	logger := log.CoreLogger("store.gorm")
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(dialector, &gorm.Config{})
 	if err != nil {
 		logger.Error("open gorm db failed", "driver", "mysql", "error", err.Error())
 		return nil, err
 	}
 
-	if err := db.Use(tracing.NewPlugin()); err != nil {
+	if err := db.Use(tracingPlugin()); err != nil {
 		logger.Error("install gorm tracing plugin failed", "driver", "mysql", "error", err.Error())
 		return nil, err
 	}
