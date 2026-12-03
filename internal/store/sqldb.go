@@ -16,6 +16,7 @@ import (
 
 	"butterfly.orx.me/core/internal/config"
 	"butterfly.orx.me/core/internal/log"
+	"butterfly.orx.me/core/internal/observe/spanredact"
 	"butterfly.orx.me/core/internal/redact"
 	"butterfly.orx.me/core/mod"
 )
@@ -57,12 +58,7 @@ func setupSQLDB(k string, v mod.DBConfig) error {
 	// The DSN carries the password. It is never logged; errors from the
 	// driver are scrubbed because they sometimes quote it.
 	secrets := []string{v.Password, dsn}
-	db, err := otelsql.Open(driver, dsn,
-		otelsql.WithAttributes(
-			dbSystemName(driver),
-			semconv.DBNamespace(v.DBName),
-		),
-	)
+	db, err := openSQL(driver, dsn, dbSystemName(driver), semconv.DBNamespace(v.DBName))
 	if err != nil {
 		err = redact.Error(err, secrets...)
 		logger.Error("open sql db failed", "name", k, "driver", driver, "host", v.Host, "port", v.Port, "database", v.DBName, "error", err.Error())
@@ -91,6 +87,24 @@ func setupSQLDB(k string, v mod.DBConfig) error {
 	sqldbClients[k] = db
 	sqldbMetrics[k] = reg
 	return nil
+}
+
+// openSQL opens an instrumented pool for a registered database/sql driver.
+func openSQL(driver, dsn string, attrs ...attribute.KeyValue) (*sql.DB, error) {
+	return otelsql.Open(driver, dsn, otelsqlOptions(attrs...)...)
+}
+
+// otelsqlOptions are the options for every instrumented pool. Spans omit the
+// query text (db.query.text carries SQL literals and, for drivers that
+// interpolate, bound values) and replace driver error messages, which echo
+// values (for example a duplicate entry), with a code. The operation is still
+// visible from the span name and the error code from the exception event.
+func otelsqlOptions(attrs ...attribute.KeyValue) []otelsql.Option {
+	return []otelsql.Option{
+		otelsql.WithAttributes(attrs...),
+		otelsql.WithTracerProvider(spanredact.Provider(nil)),
+		otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true}),
+	}
 }
 
 // dbSystemName maps a database/sql driver name to the OTel db.system.name attribute.

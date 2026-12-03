@@ -336,6 +336,20 @@ export BUTTERFLY_TRACING_INSECURE=true
 
 See the [variable reference](configuration.md#environment-variables). Header values are never logged, only their names. Invalid settings, such as TLS enabled together with `BUTTERFLY_TRACING_INSECURE=true`, fail startup.
 
+### Redis and SQL spans omit business values
+
+Spans are exported to your collector, outside the reach of [log redaction](configuration.md#logging-and-secrets), so the framework keeps data out of Redis, `database/sql` and GORM spans by default:
+
+| Client | Exported | Omitted |
+|---|---|---|
+| Redis (`redis.GetClient`, pipelines too) | span name (the command, or `redis.pipeline <names>`), `db.system`, `server.address`/`server.port`, `db.redis.num_cmd` for pipelines, caller `code.*` attributes, duration, error status | `db.statement` (command, keys, arguments) |
+| SQL (`sqldb.GetDB`, and the pool under `gorm.GetDB`) | span name (`sql.conn.query`, `sql.conn.exec`, ...), `db.system.name`, `db.namespace`, duration, error status | `db.query.text` (SQL, including literals and bound values) |
+| GORM (`gorm.GetDB`, `gorm.NewDB`) | span name (`<operation> <table>`), `db.operation.name`, `db.collection.name`, `db.query.summary`, `db.rows_affected`, `db.system.name`, `server.address`, duration, error status | `db.query.text` (the statement with bound values expanded into it) |
+
+**Errors.** Driver and Redis error messages often quote the value that failed (a duplicate entry, a key, an argument), so the exception event and the span status description carry a summary instead of the message: the error code for Redis (`redis error: WRONGTYPE`), MySQL (`mysql error: 1062 (23000)`) and PostgreSQL (`postgres error: SQLSTATE 23505`), the fixed text of well-known errors such as `context deadline exceeded`, and the Go type (`exception.type`) for everything else. Only what the span records changes. The error your code receives is the original one, and so is anything you log from it.
+
+Metrics are unchanged. Spans you create yourself with `otel.Tracer` are not filtered.
+
 Sampling is controlled by `otel.trace_sample_ratio` in the config file. See [Configuration](configuration.md#otel). HTTP requests, gRPC calls, Redis, SQL, GORM and Mongo are traced without any code on your side. Trace context is propagated in the W3C `traceparent` header.
 
 ## Logging

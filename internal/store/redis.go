@@ -6,6 +6,7 @@ import (
 
 	"butterfly.orx.me/core/internal/config"
 	"butterfly.orx.me/core/internal/log"
+	"butterfly.orx.me/core/internal/observe/spanredact"
 	"butterfly.orx.me/core/internal/redact"
 	"butterfly.orx.me/core/internal/tlsutil"
 	"butterfly.orx.me/core/mod"
@@ -40,7 +41,7 @@ func InitRedis() error {
 			return fmt.Errorf("create redis client %q: %w", k, err)
 		}
 
-		if err := redisotel.InstrumentTracing(client); err != nil {
+		if err := redisotel.InstrumentTracing(client, redisTracingOptions()...); err != nil {
 			_ = client.Close()
 			logger.Error("instrument redis tracing failed", append(attrs, "error", err.Error())...)
 			return fmt.Errorf("instrument redis tracing %q: %w", k, err)
@@ -65,6 +66,18 @@ func InitRedis() error {
 		redisClients[k] = client
 	}
 	return nil
+}
+
+// redisTracingOptions keeps business values out of Redis spans. go-redis
+// records the full command, arguments included, as db.statement by default,
+// and copies server error messages (which echo keys and arguments) into the
+// exception event and the status description. The span keeps the command name
+// (the span name), the pipeline size, timing and an error code instead.
+func redisTracingOptions() []redisotel.TracingOption {
+	return []redisotel.TracingOption{
+		redisotel.WithDBStatement(false),
+		redisotel.WithTracerProvider(spanredact.Provider(nil)),
+	}
 }
 
 // newRedisClient validates v and builds the client for its mode. Nothing

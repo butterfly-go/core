@@ -13,7 +13,7 @@ Every store entry in the `store` section of the [configuration](configuration.md
 Things that apply to all of them:
 
 - **An unknown name returns `nil`** (`""` for `GetBucket`). The getters do not panic, so a typo in a name shows up as a nil pointer when you first use the client. Fetch clients once, at startup, to find mistakes early.
-- **Tracing and metrics are built in** for Redis, SQL, GORM and Mongo: each query becomes a span, and the SQL pool reports connection stats on `/metrics`.
+- **Tracing and metrics are built in** for Redis, SQL, GORM and Mongo: each query becomes a span (without its arguments, query text or error messages, see [Redis and SQL spans](observability.md#redis-and-sql-spans-omit-business-values)), and the SQL pool reports connection stats on `/metrics`.
 - **The framework closes the clients** (Redis, SQL, Mongo) during [graceful shutdown](application.md#graceful-shutdown), after your `TeardownFunc`s. Do not close them yourself.
 - **Readiness checks** ping every Redis, SQL and Mongo client, so `/readyz` fails while one of them is unreachable. S3 is not checked. See [Health checks](observability.md#health-checks).
 
